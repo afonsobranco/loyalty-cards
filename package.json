@@ -1,0 +1,6 @@
+{
+  "name": "loyalty-cards",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test/unit.test.mjs" }
+}

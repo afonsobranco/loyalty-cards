@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Barcode round trip</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous"></script>
+</head><body><pre id="out">running…</pre>
+<script type="module">
+// Renders each sample with barcode.js, rasterises the SVG and reads it back with BarcodeDetector.
+// Open in Chrome (Android, or desktop macOS) and read #out, or window.__result from a CDP script.
+import * as B from '../barcode.js';
+B.setQRLib(window.qrcode);
+const samples = [
+  ['5601234567892', 'ean13', 'ean_13'], ['5901234123457', 'ean13', 'ean_13'], ['4006381333931', 'ean13', 'ean_13'], ['2000000000015', 'ean13', 'ean_13'],
+  ['96385074', 'ean8', 'ean_8'], ['55123457', 'ean8', 'ean_8'],
+  ['036000291452', 'upca', 'upc_a'], ['012345678905', 'upca', 'upc_a'],
+  ['PJJ123C', 'code128', 'code_128'], ['1234567890', 'code128', 'code_128'], ['12345', 'code128', 'code_128'], ['AB123456', 'code128', 'code_128'],
+  ['AB12345', 'code128', 'code_128'], ['Hello World 42', 'code128', 'code_128'], ['a1b2c3d4e5', 'code128', 'code_128'], ['IKEA-0000123456789', 'code128', 'code_128'],
+  ['CODE39', 'code39', 'code_39'], ['ABC-123.$/+% X', 'code39', 'code_39'], ['0123456789', 'code39', 'code_39'],
+  ['123456', 'itf', 'itf'], ['15400141288763', 'itf', 'itf'], ['1234567890', 'itf', 'itf'],
+  ['LIDL1234567890', 'qr', 'qr_code'], ['https://example.com/card?id=123&x=Água', 'qr', 'qr_code'], ['X'.repeat(300), 'qr', 'qr_code'],
+];
+async function raster(svg, enc) {
+  const total = B.totalModules(enc), scale = 4;
+  const w = total * scale, h = enc.kind === '2d' ? w : 120;
+  const img = new Image();
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('<svg ', `<svg width="${w}" height="${h}" `));
+  await img.decode();
+  const c = document.createElement('canvas'); c.width = w + 40; c.height = h + 40;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingEnabled = false; g.drawImage(img, 20, 20, w, h);
+  return c;
+}
+const res = { supported: 'BarcodeDetector' in window, formats: [], results: [] };
+if (res.supported) {
+  res.formats = await BarcodeDetector.getSupportedFormats();
+  const det = new BarcodeDetector({ formats: res.formats });
+  for (const [v, f, df] of samples) {
+    const enc = B.encode(v, f);
+    const canvas = await raster(B.toSVG(enc, { height: 40 }), enc);
+    let found = [];
+    try { found = await det.detect(canvas); } catch (e) { found = [{ rawValue: 'ERR ' + e.message, format: '' }]; }
+    const norm = B.validate(v, f).value;
+    // UPC-A is EAN-13 with a leading 0 (same bars); detectors without upc_a report it as ean_13.
+    const ok = found.some(x => (x.rawValue === norm && x.format === df) || (f === 'upca' && x.format === 'ean_13' && x.rawValue === '0' + norm));
+    res.results.push({ value: norm.length > 40 ? norm.slice(0, 37) + '…' : norm, format: f, ok, got: found.map(x => `${x.format}:${x.rawValue.slice(0, 40)}`).join(' | ') || 'nothing' });
+  }
+}
+res.pass = res.results.filter(r => r.ok).length; res.total = res.results.length;
+window.__result = res;
+document.getElementById('out').textContent = JSON.stringify(res, null, 2);
+</script></body></html>
