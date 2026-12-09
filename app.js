@@ -32,8 +32,11 @@ function load() {
   if (!['used', 'az'].includes(ui.sort)) ui.sort = 'used';
   backupInfo = { last: null, snooze: null, ...lsJSON(K.backup, {}) };
 }
-function saveCards() {
+/* Tells Tuna Sync (Google Drive) that the synced data changed. Pulls from Drive save with sync = false. */
+function syncChanged() { try { window.TunaSync?.changed('loyalty-cards'); } catch (e) {} }
+function saveCards(sync = true) {
   const ok = lsSet(K.cards, JSON.stringify(cards));
+  if (sync) syncChanged();
   if (!ok) {
     $('#storage-banner-text').textContent = "This browser isn't letting the app save (private mode or storage full). Changes may be lost: export a backup in Settings.";
     $('#storage-banner').hidden = false;
@@ -173,7 +176,7 @@ async function openShow(card) {
   showing = card;
   card.uses += 1;
   card.lastUsed = new Date().toISOString();
-  saveCards();
+  saveCards(false); // open counts stay on this device (not synced), so a till scan never needs Drive
   showPhotoMode = false;
   $('#show-stripe').style.background = card.color;
   $('#show-title').textContent = card.store;
@@ -429,7 +432,7 @@ $('#ed-delete').onclick = async () => {
   cards = cards.filter(c => c !== card);
   if (card.pinned) C.setPinOrder(cards.filter(c => c.pinned).sort((a, b) => a.pinOrder - b.pinOrder));
   saveCards();
-  if (blob) DB.delPhoto(card.id).catch(() => {});
+  if (blob) DB.delPhoto(card.id).then(syncChanged, () => {});
   closeDialogs(stack.length);
   render();
   toast(`Deleted ${card.store}`, {
@@ -439,6 +442,7 @@ $('#ed-delete').onclick = async () => {
       cards.push(card);
       saveCards();
       if (blob) await DB.putPhoto(card.id, blob).catch(() => { card.hasPhoto = false; saveCards(); });
+      syncChanged();
       render();
       toast(`Restored ${card.store}`);
     },
@@ -699,18 +703,68 @@ $('#import-go').onclick = async () => {
 
 async function wipeAll() {
   if (!cards.length) { toast('There are no cards to delete.'); return; }
-  if (!(await confirmBox('Delete all cards?', `This removes all ${plural(cards.length, 'card')} and their photos from this device. You can undo it for a few seconds; after that only a backup file can bring them back.`, 'Delete all'))) return;
+  const synced = !!window.TunaSync?.status?.('loyalty-cards')?.connected;
+  if (!(await confirmBox('Delete all cards?', `This removes all ${plural(cards.length, 'card')} and their photos from this device${synced ? ' and from the Google Drive copy (sync is on)' : ''}. You can undo it for a few seconds; after that only a backup file can bring them back.`, 'Delete all'))) return;
   const snapshot = cards, photos = await DB.allPhotos().catch(() => []);
   cards = [];
   saveCards();
   await DB.clearPhotos().catch(() => {});
+  syncChanged();
   closeDialogs(stack.length);
   render();
   toast('All cards deleted', {
     undo: async () => {
       cards = snapshot; saveCards();
       for (const p of photos) await DB.putPhoto(p.id, p.blob).catch(() => {});
+      syncChanged();
       render(); toast('Cards restored');
+    },
+  });
+}
+
+/* ---------- Drive sync (Tuna Sync) ----------
+   Synced: the cards (as in the backup file, pins and order included) and each card photo as a Blob.
+   Tuna Sync stores every Blob once in Drive, keyed by its SHA-256, so editing a card uploads only the
+   small JSON. Open counts (uses, lastUsed) stay on each device. */
+async function syncExport() {
+  const photos = {};
+  for (const p of await DB.allPhotos()) if (p.blob && byId(p.id)?.hasPhoto) photos[p.id] = p.blob;
+  return { app: C.BACKUP_APP, version: 1, cards: cards.map(({ uses, lastUsed, ...c }) => ({ ...c, hasPhoto: !!photos[c.id] })), photos };
+}
+async function syncImport(d) {
+  const src = d && typeof d === 'object' ? d : { app: C.BACKUP_APP, cards: [] };
+  const read = C.readBackup({ ...src, cards: Array.isArray(src.cards) ? src.cards.map(({ photo, ...c }) => c) : src.cards }); // throws on a foreign file: local data stays
+  const blobs = src.photos && typeof src.photos === 'object' ? src.photos : {};
+  const mine = new Map(cards.map(c => [c.id, c]));
+  const next = read.cards.map(c => ({ ...c, hasPhoto: blobs[c.id] instanceof Blob, uses: mine.get(c.id)?.uses || 0, lastUsed: mine.get(c.id)?.lastUsed || null }));
+  for (const p of await DB.allPhotos()) if (!(blobs[p.id] instanceof Blob)) await DB.delPhoto(p.id);
+  for (const c of next) if (c.hasPhoto) await DB.putPhoto(c.id, blobs[c.id]);
+  cards = next;
+  saveCards(false);
+  // Dialogs showing the old copy close; the till view stays open on the same card when it still exists.
+  pendingImport = null;
+  const keep = $('#show-dlg').open && showing ? byId(showing.id) : null;
+  const above = keep ? stack.length - stack.indexOf($('#show-dlg')) - 1 : stack.length;
+  if (above > 0) closeDialogs(above);
+  if (keep) {
+    showing = keep; showPhotoMode = false;
+    $('#show-title').textContent = keep.store; $('#show-sub').textContent = keep.holder || B.FORMATS[keep.format].label;
+    $('#show-stripe').style.background = keep.color; $('#show-photo-btn').hidden = !keep.hasPhoto; syncPinBtn(); drawCode();
+  }
+  render();
+  if (cards.some(c => c.format === 'qr')) loadQR().catch(() => {});
+}
+function registerSync() {
+  const ts = window.TunaSync;
+  if (!ts || !ts.register) return; // the shared script didn't load (offline first visit, blocked): the app works as before
+  ts.register({
+    app: 'loyalty-cards', title: 'Loyalty Cards', schemaVersion: 1,
+    exportData: syncExport,
+    importData: syncImport,
+    isEmpty: d => !d || !Array.isArray(d.cards) || d.cards.length === 0,
+    summarize: d => {
+      const n = Array.isArray(d.cards) ? d.cards.length : 0, ph = d.photos ? Object.keys(d.photos).length : 0;
+      return `${plural(n, 'card')}${ph ? ` · ${plural(ph, 'photo')}` : ''}`;
     },
   });
 }
@@ -735,6 +789,7 @@ function init() {
   } else if (add) openEditor();
   if (cards.some(c => c.format === 'qr')) loadQR().catch(() => {});
   else setTimeout(() => loadQR().catch(() => {}), 1500);
+  registerSync();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

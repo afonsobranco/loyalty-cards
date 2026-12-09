@@ -16,6 +16,12 @@ The 1D encoders are written in [`barcode.js`](barcode.js). QR uses [qrcode-gener
 
 Store names and colours are suggestions to save typing. The app isn't linked to any store and uses no logos.
 
+## Google Drive sync
+
+Optional, off until you connect it from the sync chip in the header. It uses the shared [Tuna Sync](https://github.com/afonsobranco/afonsobranco.github.io/tree/main/sync) module from the hub, which keeps a copy in your own Google Drive (the hidden app folder) and nowhere else. Every photo is stored there as its own file, named by its SHA-256, so a photo is uploaded once and an edit uploads only the small JSON. If both devices changed, the app asks which version to keep. The app works the same without it, offline, or if the sync script can't load. The manual backup is unchanged.
+
+Synced: cards (pins and pinned order included) and card photos. Not synced: how often each card was opened (each device keeps its own count, so showing a card at the till never needs Drive), theme, sort, the last-backup date.
+
 ## Storage
 
 Same origin as the other tools, so everything is prefixed:
