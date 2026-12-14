@@ -249,5 +249,35 @@ t('backup reminder', () => {
   assert.equal(C.backupDue({ last: '2026-10-01T00:00:00Z', snooze: '2026-12-01T00:00:00Z' }, cards, now), null);
 });
 
+/* ---------- Form check (inline errors) ---------- */
+t('checkCard reports every problem at once, each under its own field', () => {
+  const both = C.checkCard({ store: '  ', number: '', format: 'ean13' });
+  assert.equal(both.ok, false);
+  assert.equal(both.errors.store, 'Enter the store name.');
+  assert.equal(both.errors.number, 'Enter the card number.');
+  const onlyNum = C.checkCard({ store: 'Lidl', number: '12345', format: 'ean13' });
+  assert.ok(!onlyNum.errors.store && /13 digits/.test(onlyNum.errors.number));
+  const onlyStore = C.checkCard({ store: '', number: '5601234567892', format: 'ean13' });
+  assert.ok(onlyStore.errors.store && !onlyStore.errors.number);
+  const good = C.checkCard({ store: 'Lidl', number: ' 5601 2345 6789 2 ', format: 'ean13' });
+  assert.ok(good.ok && good.value === '5601234567892' && !Object.keys(good.errors).length);
+  assert.ok(!C.checkCard({ store: 'X', number: 'Café', format: 'code128' }).ok);
+});
+t('visibleFormat only names a barcode type the person chose', () => {
+  assert.equal(C.visibleFormat({ format: 'code128', formatAuto: true }), '');
+  assert.equal(C.visibleFormat({ format: 'code128', formatAuto: false }), 'Code 128');
+  assert.equal(C.visibleFormat({ format: 'qr', formatAuto: false }), B.FORMATS.qr.label);
+  assert.equal(C.visibleFormat(null), '');
+});
+
+/* ---------- Till view sizing: a custom quiet zone ---------- */
+t('toSVG and totalModules honour a custom quiet zone', () => {
+  const enc = B.encode('5601234567892', 'ean13');
+  assert.equal(B.totalModules(enc), 95 + enc.quiet[0] + enc.quiet[1]);
+  assert.equal(B.totalModules(enc, [2, 2]), 99);
+  assert.match(B.toSVG(enc, { quiet: [2, 2], height: 50 }), /viewBox="0 0 99 50"/);
+  assert.match(B.toSVG(enc, { height: 50 }), new RegExp('viewBox="0 0 ' + (95 + enc.quiet[0] + enc.quiet[1]) + ' 50"'));
+});
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

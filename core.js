@@ -184,3 +184,19 @@ export function backupDue({ last, snooze }, cards, now = Date.now()) {
   const oldest = Math.min(...cards.map(c => Date.parse(c.created)));
   return cards.length >= 3 && now - oldest >= 7 * DAY ? -1 : null;
 }
+
+/* ---------- Add / edit form ---------- */
+/* Checks the whole form at once, so every problem can be shown under its own field on submit.
+   Returns { ok, errors: { store?, number? }, value } where value is the cleaned-up number. */
+export function checkCard({ store, number, format }) {
+  const errors = {};
+  if (!String(store ?? '').trim()) errors.store = 'Enter the store name.';
+  const v = validate(String(number ?? '').trim(), format);
+  if (!v.ok) errors.number = v.error;
+  return { ok: !Object.keys(errors).length, errors, value: v.value };
+}
+/* The barcode type is only worth showing when the person picked it: a type detected from the number
+   (the default) is noise, "Code 128" on every card. */
+export function visibleFormat(card) {
+  return card && card.formatAuto === false && FORMATS[card.format] ? FORMATS[card.format].label : '';
+}

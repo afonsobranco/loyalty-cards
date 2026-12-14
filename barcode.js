@@ -254,7 +254,7 @@ export function encode(value, format) {
 /* ---------- SVG ----------
    Black modules on white, crispEdges, quiet zones included. viewBox is in module units, so the caller
    sizes it (the till view picks a whole number of device pixels per module). */
-export function toSVG(enc, { height, label = 'Barcode' } = {}) {
+export function toSVG(enc, { height, label = 'Barcode', quiet } = {}) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   if (enc.kind === '2d') {
     const q = 4, n = enc.size, W = n + 2 * q;
@@ -269,7 +269,7 @@ export function toSVG(enc, { height, label = 'Barcode' } = {}) {
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${W}" shape-rendering="crispEdges" role="img" aria-label="${esc(label)}"><rect width="${W}" height="${W}" fill="#fff"/><path fill="#000" d="${d}"/></svg>`;
   }
-  const [ql, qr] = enc.quiet, m = enc.modules, W = ql + m.length + qr;
+  const [ql, qr] = Array.isArray(quiet) ? quiet : enc.quiet, m = enc.modules, W = ql + m.length + qr;
   const H = height || Math.max(24, Math.round(W * 0.32));
   let d = '';
   for (let i = 0; i < m.length;) {
@@ -280,7 +280,7 @@ export function toSVG(enc, { height, label = 'Barcode' } = {}) {
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="${esc(label)}"><rect width="${W}" height="${H}" fill="#fff"/><path fill="#000" d="${d}"/></svg>`;
 }
-export const totalModules = enc => (enc.kind === '2d' ? enc.size + 8 : enc.quiet[0] + enc.modules.length + enc.quiet[1]);
+export const totalModules = (enc, quiet) => (enc.kind === '2d' ? enc.size + 8 : (Array.isArray(quiet) ? quiet[0] + quiet[1] : enc.quiet[0] + enc.quiet[1]) + enc.modules.length);
 
 /* ---------- Human-readable number ---------- */
 export function groupNumber(v, format) {

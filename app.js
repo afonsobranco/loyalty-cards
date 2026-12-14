@@ -61,6 +61,7 @@ function ago(iso) {
 const stack = [];
 function openDialog(d) {
   if (d.open) return;
+  hideToast(); // a new view: the old message no longer belongs to it
   d.showModal();
   stack.push(d);
   history.pushState({ depth: stack.length }, '');
@@ -88,15 +89,19 @@ function toast(text, { undo } = {}) {
   toastUndo = undo || null;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; toastUndo = null; }, undo ? 8000 : 3200);
+  t.title = text;
+  toastTimer = setTimeout(hideToast, undo ? 5000 : 4000);
 }
-$('#toast-btn').onclick = () => { const f = toastUndo; $('#toast').hidden = true; toastUndo = null; if (f) f(); };
+function hideToast() { clearTimeout(toastTimer); $('#toast').hidden = true; toastUndo = null; }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') hideToast(); });
+$('#toast-btn').onclick = () => { const f = toastUndo; hideToast(); if (f) f(); };
 
 /* ---------- Confirm ---------- */
-function confirmBox(title, text, go) {
+function confirmBox(title, text, go, destructive = false) {
   return new Promise(resolve => {
     const d = $('#confirm-dlg');
     $('#confirm-title').textContent = title; $('#confirm-text').textContent = text; $('#confirm-go').textContent = go;
+    $('#confirm-go').className = destructive ? 'btn destructive' : 'btn primary';
     let answered = false;
     $('#confirm-go').onclick = () => { answered = true; closeDialogs(1); };
     d.addEventListener('close', () => resolve(answered), { once: true });
@@ -125,7 +130,7 @@ function tileHTML(c) {
   const tail = c.number.length > 6 ? '•••• ' + c.number.slice(-4) : c.number;
   return `<li><button type="button" class="tile" data-open="${esc(c.id)}" style="--c:${c.color};--ink:${ink}" aria-label="${esc(c.store)}${c.holder ? ', ' + esc(c.holder) : ''}${c.pinned ? ', pinned' : ''}. Show barcode">
     <span class="t-head"><span class="t-top"><span class="t-name">${esc(c.store)}</span>${c.pinned ? '<svg class="i t-pin" aria-hidden="true"><use href="#i-pin-fill"/></svg>' : ''}</span>${c.holder ? `<span class="t-holder">${esc(c.holder)}</span>` : ''}</span>
-    <span class="t-bottom"><span class="t-num">${esc(tail)}</span><span class="t-fmt">${esc(B.FORMATS[c.format].label)}</span></span>
+    <span class="t-bottom"><span class="t-num">${esc(tail)}</span><span class="t-fmt">${esc(C.visibleFormat(c))}</span></span>
   </button></li>`;
 }
 function render() {
@@ -180,7 +185,7 @@ async function openShow(card) {
   showPhotoMode = false;
   $('#show-stripe').style.background = card.color;
   $('#show-title').textContent = card.store;
-  $('#show-sub').textContent = card.holder || B.FORMATS[card.format].label;
+  $('#show-sub').textContent = card.holder || C.visibleFormat(card);
   $('#show-photo-btn').hidden = !card.hasPhoto;
   syncPinBtn();
   if (showPhotoURL) { URL.revokeObjectURL(showPhotoURL); showPhotoURL = null; }
@@ -219,7 +224,10 @@ async function drawCode() {
   const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - digits.offsetHeight - parseFloat(cs.rowGap || 14);
   const dpr = window.devicePixelRatio || 1;
-  const total = B.totalModules(enc);
+  // The till view is a white page, so the quiet zone around a 1D code is already there: draw only 2 modules of it
+  // and give the width to the bars. (QR keeps its standard 4-module border.)
+  const quiet = enc.kind === '2d' ? undefined : [2, 2];
+  const total = B.totalModules(enc, quiet);
   // Whole device pixels per module keep the bars crisp; fall back to fractional on very narrow screens.
   const fit = (avail) => { const m = Math.floor((avail * dpr) / total) / dpr; return m > 0 ? m : avail / total; };
   let w, h;
@@ -227,11 +235,15 @@ async function drawCode() {
     const mod = fit(Math.max(120, Math.min(availW, availH, 520)));
     w = h = mod * total;
   } else {
-    const mod = fit(Math.min(availW, 760));
+    // The bars take about 93% of the stage width at most (capped on big screens); the white page around them is the quiet zone.
+    const bars = enc.modules.length;
+    let mod = Math.floor((Math.min(stage.clientWidth * 0.93, 800) * dpr) / bars) / dpr;
+    if (mod * total > availW) mod = Math.floor((availW * dpr) / total) / dpr;
+    if (!(mod > 0)) mod = availW / total;
     w = mod * total;
     h = Math.max(70, Math.min(availH, Math.max(w * 0.62, 110), 320));
   }
-  box.innerHTML = B.toSVG(enc, { height: enc.kind === '2d' ? undefined : Math.max(10, Math.round(h / (w / total))), label: `${B.FORMATS[card.format].label} barcode for ${card.number}` });
+  box.innerHTML = B.toSVG(enc, { quiet, height: enc.kind === '2d' ? undefined : Math.max(10, Math.round(h / (w / total))), label: `${B.FORMATS[card.format].label} barcode for ${card.number}` });
   const svg = box.firstElementChild;
   svg.setAttribute('width', w.toFixed(2));
   svg.setAttribute('height', Math.round(h));
@@ -255,7 +267,7 @@ $('#show-photo-btn').onclick = () => { showPhotoMode = !showPhotoMode; drawCode(
 $('#show-edit').onclick = () => { if (showing) openEditor(showing); };
 $('#show-link').onclick = async () => {
   const url = `${location.origin}${location.pathname}?card=${encodeURIComponent(showing.id)}`;
-  try { await navigator.clipboard.writeText(url); toast('Link copied. Open it to go straight to this card.'); }
+  try { await navigator.clipboard.writeText(url); toast('Link copied'); }
   catch (e) { toast(url); }
 };
 $('#show-dlg').addEventListener('close', () => {
@@ -285,7 +297,7 @@ function fillFormatSelect() {
   $('#store-list').innerHTML = C.KNOWN_STORES.map(s => `<option value="${esc(s.name)}"></option>`).join('');
 }
 async function openEditor(card) {
-  ed = { id: card?.id || null, color: card?.color || C.DEFAULT_COLOR, colorTouched: !!card, photoBlob: null, photoRemoved: false, hadPhoto: !!card?.hasPhoto, photoURL: null };
+  ed = { tried: false, id: card?.id || null, color: card?.color || C.DEFAULT_COLOR, colorTouched: !!card, photoBlob: null, photoRemoved: false, hadPhoto: !!card?.hasPhoto, photoURL: null };
   $('#edit-title').textContent = card ? 'Edit card' : 'Add card';
   $('#ed-store').value = card?.store || '';
   $('#ed-number').value = card?.number || '';
@@ -293,7 +305,7 @@ async function openEditor(card) {
   $('#ed-holder').value = card?.holder || '';
   $('#ed-notes').value = card?.notes || '';
   $('#ed-delete').hidden = !card;
-  $('#ed-number').removeAttribute('aria-invalid');
+  $('#ed-store-err').textContent = '';
   $('#ed-store').removeAttribute('aria-invalid');
   setEdPhoto(null);
   openDialog($('#edit-dlg'));
@@ -329,17 +341,19 @@ async function updateEditor() {
   const msg = $('#ed-msg');
   let html = '';
   if (num) {
-    if (!v.ok) html = `<div class="msg err">${esc(v.error)}${v.fix ? ` <button type="button" class="link-btn" data-fix="${esc(v.fix)}">Use ${esc(v.fix)}</button>` : ''}</div>`;
+    if (!v.ok) html = `<div class="msg err" id="ed-num-err">${esc(v.error)}${v.fix ? ` <button type="button" class="link-btn" data-fix="${esc(v.fix)}">Use ${esc(v.fix)}</button>` : ''}</div>`;
     else if (v.warning) html = `<div class="msg warn">${esc(v.warning)}</div>`;
     else if (choice === 'auto' && det.warning) html = `<div class="msg warn">${esc(det.warning)}</div>`;
     else if (choice === 'auto') html = `<div class="msg note">${esc(B.FORMATS[format].label)}: ${esc(det.reason)}.</div>`;
   }
+  else if (ed.tried && !v.ok) html = `<div class="ferr">${esc(v.error)}</div>`; // submitted with the field empty
   msg.innerHTML = html;
-  if (v.ok) $('#ed-number').removeAttribute('aria-invalid');
+  const bad = !v.ok && (!!num || ed.tried);
+  if (bad) $('#ed-number').setAttribute('aria-invalid', 'true'); else $('#ed-number').removeAttribute('aria-invalid');
   // Swatches: the store's colour first, then the palette.
   const store = C.findStore($('#ed-store').value);
   const sw = [...new Set([store?.color, ed.color, ...PALETTE].filter(Boolean).map(c => c.toLowerCase()))].slice(0, 11);
-  $('#ed-swatches').innerHTML = sw.map(c => `<button type="button" class="sw" data-color="${c}" style="background:${c}" aria-pressed="${c === ed.color}" aria-label="Colour ${c}${c === store?.color ? ` (${esc(store.name)})` : ''}"></button>`).join('') +
+  $('#ed-swatches').innerHTML = sw.map(c => `<button type="button" class="sw" data-color="${c}" style="--sw:${c}" aria-pressed="${c === ed.color}" aria-label="Colour ${c}${c === store?.color ? ` (${esc(store.name)})` : ''}"></button>`).join('') +
     `<label class="sw-pick" title="Pick any colour"><input type="color" id="ed-color" value="${ed.color}" aria-label="Pick any colour"></label>`;
   const pv = $('#ed-preview');
   pv.classList.toggle('qr', format === 'qr');
@@ -354,6 +368,7 @@ $('#ed-store').addEventListener('input', () => {
   const s = C.findStore($('#ed-store').value);
   if (s && !ed.colorTouched) ed.color = s.color;
   $('#ed-store').removeAttribute('aria-invalid');
+  $('#ed-store-err').textContent = '';
   updateEditor();
 });
 $('#ed-number').addEventListener('input', updateEditor);
@@ -365,7 +380,7 @@ $('#ed-swatches').addEventListener('change', e => { if (e.target.id === 'ed-colo
 async function compressPhoto(file) {
   let src;
   try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-  catch (e) { src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("That file isn't an image this browser can read.")); i.src = URL.createObjectURL(file); }); }
+  catch (e) { src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Can't read that image.")); i.src = URL.createObjectURL(file); }); }
   const w0 = src.width || src.naturalWidth, h0 = src.height || src.naturalHeight;
   const s = Math.min(1, PHOTO_MAX / Math.max(w0, h0));
   const c = document.createElement('canvas');
@@ -386,7 +401,7 @@ async function onPhotoPicked(e) {
     // Bonus: read the number from the photo when the field is still empty.
     if (detector && !$('#ed-number').value.trim()) {
       const found = await detectIn(file);
-      if (found) { applyDetected(found); toast('Read the number from the photo. Check it matches the card.'); }
+      if (found) { applyDetected(found); toast('Number read. Check it matches.'); }
     }
   } catch (err) { toast(err.message || "Couldn't use that photo."); }
 }
@@ -401,9 +416,15 @@ $('#edit-form').addEventListener('submit', async e => {
   const store = $('#ed-store').value.trim();
   const num = $('#ed-number').value.trim();
   const { choice, format } = edFormat();
+  // Every problem at once, each under its own field.
+  const chk = C.checkCard({ store, number: num, format });
+  ed.tried = true;
+  const sErr = $('#ed-store-err');
+  sErr.textContent = chk.errors.store || '';
+  if (chk.errors.store) $('#ed-store').setAttribute('aria-invalid', 'true'); else $('#ed-store').removeAttribute('aria-invalid');
+  updateEditor();
+  if (!chk.ok) { $(chk.errors.store ? '#ed-store' : '#ed-number').focus(); return; }
   const v = B.validate(num, format);
-  if (!store) { $('#ed-store').setAttribute('aria-invalid', 'true'); $('#ed-store').focus(); toast('Enter the store name.'); return; }
-  if (!v.ok) { $('#ed-number').setAttribute('aria-invalid', 'true'); $('#ed-number').focus(); if (!num) $('#ed-msg').innerHTML = '<div class="msg err">Enter the card number.</div>'; return; }
   const now = new Date().toISOString();
   const old = ed.id ? byId(ed.id) : null;
   const hasPhoto = ed.photoBlob ? true : ed.photoRemoved ? false : !!old?.hasPhoto;
@@ -415,12 +436,12 @@ $('#edit-form').addEventListener('submit', async e => {
   try {
     if (ed.photoBlob) await DB.putPhoto(card.id, ed.photoBlob);
     else if (ed.photoRemoved && old?.hasPhoto) await DB.delPhoto(card.id);
-  } catch (err) { card.hasPhoto = false; toast("The photo couldn't be stored on this device; the card was saved without it."); }
+  } catch (err) { card.hasPhoto = false; toast("Photo couldn't be stored; card saved without it."); }
   if (old) Object.assign(old, card); else cards.push(card);
   saveCards();
   closeDialogs(1);
   render();
-  if (showing && old && showing === old) { $('#show-title').textContent = old.store; $('#show-sub').textContent = old.holder || B.FORMATS[old.format].label; $('#show-stripe').style.background = old.color; $('#show-photo-btn').hidden = !old.hasPhoto; showPhotoMode = false; drawCode(); }
+  if (showing && old && showing === old) { $('#show-title').textContent = old.store; $('#show-sub').textContent = old.holder || C.visibleFormat(old); $('#show-stripe').style.background = old.color; $('#show-photo-btn').hidden = !old.hasPhoto; showPhotoMode = false; drawCode(); }
   if (!old) toast(`Added ${card.store}`);
   else if (!$('#show-dlg').open) toast('Saved');
 });
@@ -488,7 +509,7 @@ $('#ed-detect-file').addEventListener('change', async e => {
   e.target.value = '';
   if (!file || !detector) return;
   const found = await detectIn(file);
-  if (found) { applyDetected(found); toast('Barcode read from the photo.'); }
+  if (found) { applyDetected(found); toast('Barcode read from the photo'); }
   else $('#ed-msg').innerHTML = '<div class="msg err">No barcode found in that photo. Try a sharper photo taken closer, or type the number.</div>';
 });
 
@@ -508,7 +529,7 @@ $('#ed-scan').onclick = async () => {
       if (!stream) return;
       let found = null;
       try { if (video.readyState >= 2) found = pickBest(await detector.detect(video)); } catch (e) {}
-      if (found && stream) { applyDetected(found); closeDialogs(1); toast('Barcode scanned. Check the number matches the card.'); return; }
+      if (found && stream) { applyDetected(found); closeDialogs(1); toast('Scanned. Check the number matches.'); return; }
       scanTimer = setTimeout(tick, 180);
     };
     tick();
@@ -649,11 +670,11 @@ $('#import-file').addEventListener('change', async e => {
   e.target.value = '';
   if (!file) return;
   try {
-    if (file.size > 60 * 1024 * 1024) throw new Error('That file is too big to be a Loyalty Cards backup.');
+    if (file.size > 60 * 1024 * 1024) throw new Error('That file is too big for a backup.');
     let obj;
-    try { obj = JSON.parse(await file.text()); } catch (err) { throw new Error("That file isn't a Loyalty Cards backup (it isn't valid JSON)."); }
+    try { obj = JSON.parse(await file.text()); } catch (err) { throw new Error("Not a backup file (invalid JSON)."); }
     pendingImport = C.readBackup(obj);
-    if (!pendingImport.cards.length) throw new Error('That backup has no cards in it.');
+    if (!pendingImport.cards.length) throw new Error('That backup has no cards.');
     $('input[name="import-mode"][value="merge"]').checked = true;
     renderImport();
     openDialog($('#import-dlg'));
@@ -681,7 +702,7 @@ $$('input[name="import-mode"]').forEach(r => r.addEventListener('change', render
 $('#import-go').onclick = async () => {
   if (!pendingImport) return;
   const mode = importMode();
-  if (mode === 'replace' && cards.length && !(await confirmBox('Replace all cards?', `This deletes the ${plural(cards.length, 'card')} on this device and keeps only the ${plural(pendingImport.cards.length, 'card')} from the file.`, 'Replace'))) return;
+  if (mode === 'replace' && cards.length && !(await confirmBox('Replace all cards?', `This deletes the ${plural(cards.length, 'card')} on this device and keeps only the ${plural(pendingImport.cards.length, 'card')} from the file.`, 'Replace', true))) return;
   const plan = C.planImport(cards, pendingImport.cards, mode);
   const photos = pendingImport.photos;
   try {
@@ -691,7 +712,7 @@ $('#import-go').onclick = async () => {
       if (photos[r.card.id]) await DB.putPhoto(r.card.id, dataURLToBlob(photos[r.card.id]));
       else if (mode === 'merge') await DB.delPhoto(r.card.id);
     }
-  } catch (e) { plan.result.forEach(c => { if (photos[c.id]) c.hasPhoto = false; }); toast("Photos couldn't be stored on this device; the cards were imported without them."); }
+  } catch (e) { plan.result.forEach(c => { if (photos[c.id]) c.hasPhoto = false; }); toast("Photos couldn't be stored; imported without them."); }
   cards = plan.result.map(C.normalizeCard).filter(Boolean);
   saveCards();
   const changed = plan.rows.filter(r => r.status !== 'same').length;
@@ -704,7 +725,7 @@ $('#import-go').onclick = async () => {
 async function wipeAll() {
   if (!cards.length) { toast('There are no cards to delete.'); return; }
   const synced = !!window.TunaSync?.status?.('loyalty-cards')?.connected;
-  if (!(await confirmBox('Delete all cards?', `This removes all ${plural(cards.length, 'card')} and their photos from this device${synced ? ' and from the Google Drive copy (sync is on)' : ''}. You can undo it for a few seconds; after that only a backup file can bring them back.`, 'Delete all'))) return;
+  if (!(await confirmBox('Delete all cards?', `This removes all ${plural(cards.length, 'card')} and their photos from this device${synced ? ' and from the Google Drive copy (sync is on)' : ''}. You can undo it for 5 seconds; after that only a backup file can bring them back.`, 'Delete all', true))) return;
   const snapshot = cards, photos = await DB.allPhotos().catch(() => []);
   cards = [];
   saveCards();
@@ -748,7 +769,7 @@ async function syncImport(d) {
   if (above > 0) closeDialogs(above);
   if (keep) {
     showing = keep; showPhotoMode = false;
-    $('#show-title').textContent = keep.store; $('#show-sub').textContent = keep.holder || B.FORMATS[keep.format].label;
+    $('#show-title').textContent = keep.store; $('#show-sub').textContent = keep.holder || C.visibleFormat(keep);
     $('#show-stripe').style.background = keep.color; $('#show-photo-btn').hidden = !keep.hasPhoto; syncPinBtn(); drawCode();
   }
   render();
