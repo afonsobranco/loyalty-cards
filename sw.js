@@ -2,7 +2,7 @@
    App shell: network first with a short timeout, falling back to the cache, so it works offline
    and picks up new versions when online. The pinned QR encoder is immutable, so it is served cache first.
    Bump VERSION when the shell changes. */
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'loyalty-cards-' + VERSION;
 const QR = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
 const SHELL = ['./', './index.html', './app.js', './barcode.js', './core.js', './db.js', './manifest.webmanifest',
